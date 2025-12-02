@@ -1,0 +1,619 @@
+
+## **═══════════════════════════════════════════════════**
+## **SECTION 1: PROCESS MANAGEMENT (Programs 1-5)**
+## **═══════════════════════════════════════════════════**
+
+***
+
+### **PROGRAM 1: FORK SYSTEM CALL**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/types.h>
+
+int main() {
+    pid_t pid = fork();
+    
+    if(pid < 0) {
+        printf("Fork failed!\n");
+    } else if(pid == 0) {
+        printf("Child Process: PID=%d, Parent PID=%d\n", getpid(), getppid());
+    } else {
+        printf("Parent Process: PID=%d, Child PID=%d\n", getpid(), pid);
+    }
+    return 0;
+}
+```
+
+**Key Points:**
+- `fork()` creates exact copy of process
+- Returns 0 to child, child's PID to parent, -1 on error
+- Both processes run concurrently after fork
+- Copy-on-Write: Memory shared until modified
+
+**Viva:** Why fork returns different values? *To distinguish parent from child!*
+
+***
+
+### **PROGRAM 2: PROCESS CREATION (Orphan/Zombie)**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+// ORPHAN: Parent exits before child
+void orphan() {
+    pid_t pid = fork();
+    if(pid == 0) {
+        sleep(5);
+        printf("Child (now orphan): Parent PID=%d\n", getppid());
+    } else {
+        printf("Parent exiting\n");
+    }
+}
+
+// ZOMBIE: Child exits, parent doesn't wait
+void zombie() {
+    pid_t pid = fork();
+    if(pid == 0) {
+        printf("Child exiting\n");
+        exit(0);
+    } else {
+        sleep(10);  // Parent sleeps, child becomes zombie
+        wait(NULL); // Reap zombie
+    }
+}
+```
+
+**Key Points:**
+- **Orphan:** Parent dies first → Init adopts child
+- **Zombie:** Child dies, parent doesn't `wait()` → Entry lingers
+- Use `wait()` or `waitpid()` to prevent zombies
+
+***
+
+### **PROGRAM 3: READER-WRITER PROBLEM**
+
+```c
+#include <pthread.h>
+#include <semaphore.h>
+
+int data = 0, rc = 0;
+pthread_mutex_t mutex, write_mutex;
+
+void* reader(void* arg) {
+    pthread_mutex_lock(&mutex);
+    rc++;
+    if(rc == 1) pthread_mutex_lock(&write_mutex);  // First reader blocks writer
+    pthread_mutex_unlock(&mutex);
+    
+    printf("Reader reads: %d\n", data);
+    
+    pthread_mutex_lock(&mutex);
+    rc--;
+    if(rc == 0) pthread_mutex_unlock(&write_mutex);  // Last reader unblocks
+    pthread_mutex_unlock(&mutex);
+}
+
+void* writer(void* arg) {
+    pthread_mutex_lock(&write_mutex);
+    data++;
+    printf("Writer writes: %d\n", data);
+    pthread_mutex_unlock(&write_mutex);
+}
+```
+
+**Key Points:**
+- Multiple readers OR one writer
+- `rc` counts active readers
+- `mutex` protects `rc`, `write_mutex` protects data
+- **Starvation:** Writers can starve if readers keep arriving
+
+***
+
+### **PROGRAM 4: PRODUCER-CONSUMER**
+
+```c
+sem_t empty, full;
+pthread_mutex_t mutex;
+int buffer[SIZE], in = 0, out = 0;
+
+void* producer(void* arg) {
+    sem_wait(&empty);           // Wait for empty slot
+    pthread_mutex_lock(&mutex);
+    buffer[in] = item;
+    in = (in + 1) % SIZE;
+    pthread_mutex_unlock(&mutex);
+    sem_post(&full);            // Signal full slot
+}
+
+void* consumer(void* arg) {
+    sem_wait(&full);            // Wait for full slot
+    pthread_mutex_lock(&mutex);
+    item = buffer[out];
+    out = (out + 1) % SIZE;
+    pthread_mutex_unlock(&mutex);
+    sem_post(&empty);           // Signal empty slot
+}
+```
+
+**Key Points:**
+- **empty:** Counts free slots (init = SIZE)
+- **full:** Counts items (init = 0)
+- **mutex:** Protects buffer access
+- Circular buffer with modulo arithmetic
+
+***
+
+### **PROGRAM 5: DINING PHILOSOPHERS**
+
+```c
+sem_t chopstick[5];
+
+void* philosopher(void* arg) {
+    int i = *(int*)arg;
+    while(1) {
+        // Think
+        
+        // Pick up chopsticks
+        sem_wait(&chopstick[i]);
+        sem_wait(&chopstick[(i+1)%5]);
+        
+        // Eat
+        printf("Philosopher %d eating\n", i);
+        
+        // Put down chopsticks
+        sem_post(&chopstick[i]);
+        sem_post(&chopstick[(i+1)%5]);
+    }
+}
+```
+
+**Key Points:**
+- 5 philosophers, 5 chopsticks (semaphores)
+- Need 2 chopsticks to eat
+- **Deadlock:** All pick left simultaneously
+- **Solutions:** Limit eaters to 4, asymmetric pickup
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **SECTION 2: CPU SCHEDULING (Programs 6-10)**
+## **═══════════════════════════════════════════════════**
+
+### **FORMULAS:**
+```
+TAT (Turnaround Time) = FT - AT
+WT (Waiting Time)     = TAT - BT
+                      = FT - AT - BT
+```
+
+***
+
+### **PROGRAM 6: FCFS (First Come First Serve)**
+
+```c
+// Sort by Arrival Time
+for(int i = 0; i < n-1; i++) {
+    for(int j = 0; j < n-i-1; j++) {
+        if(at[j] > at[j+1]) {
+            swap(at[j], at[j+1]);
+            swap(bt[j], bt[j+1]);
+            swap(pid[j], pid[j+1]);  // Track process IDs!
+        }
+    }
+}
+
+// Calculate FT
+int current_time = 0;
+for(int i = 0; i < n; i++) {
+    if(current_time < at[i]) current_time = at[i];  // Handle idle time
+    current_time += bt[i];
+    ft[i] = current_time;
+}
+```
+
+**Key Points:**
+- Execute in arrival order (non-preemptive)
+- **Convoy Effect:** Short jobs wait for long jobs
+- Simple but suboptimal
+
+***
+
+### **PROGRAM 7: SJF (Shortest Job First)**
+
+```c
+while(completed_count < n) {
+    int idx = -1, min_bt = 9999;
+    
+    // Find shortest job that has arrived
+    for(int i = 0; i < n; i++) {
+        if(at[i] <= current_time && completed[i] == 0) {
+            if(bt[i] < min_bt) {
+                min_bt = bt[i];
+                idx = i;
+            }
+        }
+    }
+    
+    if(idx == -1) current_time++;
+    else {
+        current_time += bt[idx];
+        ft[idx] = current_time;
+        completed[idx] = 1;
+        completed_count++;
+    }
+}
+```
+
+**Key Points:**
+- Execute shortest burst time first (non-preemptive)
+- **Optimal** average waiting time
+- **Starvation:** Long jobs may never execute
+
+***
+
+### **PROGRAM 8: ROUND ROBIN**
+
+```c
+int rem[10];  // Remaining time
+int queue[100], front = 0, rear = 0;
+
+while(completed < n) {
+    int i = queue[front++];  // Dequeue
+    
+    if(rem[i] > q) {
+        current_time += q;
+        rem[i] -= q;
+        queue[rear++] = i;  // Re-enqueue
+    } else {
+        current_time += rem[i];
+        ft[i] = current_time;
+        rem[i] = 0;
+        completed++;
+    }
+}
+```
+
+**Key Points:**
+- Each process gets time quantum (preemptive)
+- **Fair:** No starvation
+- **Overhead:** High context switching if quantum too small
+- Quantum too large → becomes FCFS
+
+***
+
+### **PROGRAM 9: PRIORITY (Non-Preemptive)**
+
+```c
+while(completed_count < n) {
+    int idx = -1, highest_priority = 9999;
+    
+    for(int i = 0; i < n; i++) {
+        if(at[i] <= current_time && completed[i] == 0) {
+            if(pr[i] < highest_priority) {  // Lower number = higher priority
+                highest_priority = pr[i];
+                idx = i;
+            }
+        }
+    }
+    
+    if(idx != -1) {
+        current_time += bt[idx];
+        ft[idx] = current_time;
+        completed[idx] = 1;
+        completed_count++;
+    } else current_time++;
+}
+```
+
+**Key Points:**
+- Execute highest priority first (runs to completion)
+- **Starvation:** Low priority may never run
+- Solution: **Aging** (increase priority over time)
+
+***
+
+### **PROGRAM 10: PRIORITY (Preemptive)**
+
+```c
+int rem[10];
+while(completed < n) {
+    int idx = -1, highest_priority = 9999;
+    
+    // Check EVERY time unit
+    for(int i = 0; i < n; i++) {
+        if(at[i] <= current_time && rem[i] > 0) {
+            if(pr[i] < highest_priority) {
+                highest_priority = pr[i];
+                idx = i;
+            }
+        }
+    }
+    
+    if(idx != -1) {
+        rem[idx]--;       // Execute 1 unit
+        current_time++;
+        if(rem[idx] == 0) {
+            ft[idx] = current_time;
+            completed++;
+        }
+    } else current_time++;
+}
+```
+
+**Key Points:**
+- Can preempt running process if higher priority arrives
+- Better response time than non-preemptive
+- More context switches
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **SECTION 3: PAGE REPLACEMENT (Programs 11-13)**
+## **═══════════════════════════════════════════════════**
+
+***
+
+### **PROGRAM 11: FIFO (First In First Out)**
+
+```c
+int frame[10], replace_index = 0;
+
+for(int i = 0; i < pages; i++) {
+    int flag = 0;
+    
+    // Check if page in frame (HIT)
+    for(int j = 0; j < frames; j++) {
+        if(frame[j] == reference[i]) {
+            flag = 1;
+            page_hits++;
+            break;
+        }
+    }
+    
+    // Page FAULT
+    if(flag == 0) {
+        frame[replace_index] = reference[i];
+        replace_index = (replace_index + 1) % frames;  // Circular
+        page_faults++;
+    }
+}
+```
+
+**Key Points:**
+- Replace oldest page (first loaded)
+- Simple circular queue
+- **Belady's Anomaly:** More frames can increase faults!
+
+***
+
+### **PROGRAM 12: LRU (Least Recently Used)**
+
+```c
+int last_used[10];  // Track last access time
+
+for(int i = 0; i < pages; i++) {
+    int flag = 0;
+    
+    for(int j = 0; j < frames; j++) {
+        if(frame[j] == reference[i]) {
+            flag = 1;
+            last_used[j] = i;  // Update usage time
+            page_hits++;
+            break;
+        }
+    }
+    
+    if(flag == 0) {
+        // Find LRU (minimum last_used)
+        int lru_index = 0;
+        for(int j = 1; j < frames; j++) {
+            if(last_used[j] < last_used[lru_index]) {
+                lru_index = j;
+            }
+        }
+        frame[lru_index] = reference[i];
+        last_used[lru_index] = i;
+        page_faults++;
+    }
+}
+```
+
+**Key Points:**
+- Replace page used longest time ago
+- Better than FIFO (exploits locality)
+- Practical approximation in real OS
+
+***
+
+### **PROGRAM 13: OPTIMAL**
+
+```c
+int predict(int ref[], int frame[], int frames, int pages, int current) {
+    int farthest = current, replace_idx = -1;
+    
+    for(int i = 0; i < frames; i++) {
+        int j;
+        for(j = current; j < pages; j++) {
+            if(frame[i] == ref[j]) {
+                if(j > farthest) {
+                    farthest = j;
+                    replace_idx = i;
+                }
+                break;
+            }
+        }
+        if(j == pages) return i;  // Never used again
+    }
+    return (replace_idx == -1) ? 0 : replace_idx;
+}
+```
+
+**Key Points:**
+- Replace page not used for longest time in **future**
+- **Theoretical best** (minimum faults)
+- **Impossible** in practice (need future knowledge)
+- Used as benchmark only
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **SECTION 4: DEADLOCK AVOIDANCE (Program 14)**
+## **═══════════════════════════════════════════════════**
+
+### **PROGRAM 14: BANKER'S ALGORITHM**
+
+```c
+// Input: Allocation[n][m], Max[n][m], Available[m]
+
+// Step 1: Calculate Need
+for(int i = 0; i < n; i++) {
+    for(int j = 0; j < m; j++) {
+        need[i][j] = max[i][j] - allocation[i][j];
+    }
+}
+
+// Step 2: Initialize
+for(int j = 0; j < m; j++) work[j] = available[j];
+for(int i = 0; i < n; i++) finish[i] = 0;
+
+// Step 3: Safety Algorithm
+int count = 0;
+while(count < n) {
+    bool found = false;
+    
+    for(int i = 0; i < n; i++) {
+        if(finish[i] == 0) {
+            bool can_allocate = true;
+            
+            // Check if Need[i] <= Work
+            for(int j = 0; j < m; j++) {
+                if(need[i][j] > work[j]) {
+                    can_allocate = false;
+                    break;
+                }
+            }
+            
+            if(can_allocate) {
+                // Allocate and release
+                for(int j = 0; j < m; j++) {
+                    work[j] += allocation[i][j];
+                }
+                safe_sequence[count++] = i;
+                finish[i] = 1;
+                found = true;
+            }
+        }
+    }
+    
+    if(!found) {
+        printf("UNSAFE STATE!\n");
+        return 0;
+    }
+}
+
+printf("SAFE STATE! Sequence: ");
+for(int i = 0; i < n; i++) printf("P%d ", safe_sequence[i]);
+```
+
+**Key Points:**
+- **Need = Max - Allocation**
+- **Work = Available** (working copy)
+- Find process where Need ≤ Work
+- Execute, add Allocation to Work
+- Repeat until all finished (SAFE) or stuck (UNSAFE)
+
+**Viva:** Why "Banker's"? *Bank never commits more than it has to avoid bankruptcy*
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **QUICK COMPARISON TABLES**
+## **═══════════════════════════════════════════════════**
+
+### **SCHEDULING ALGORITHMS:**
+
+| Algorithm | Preemptive? | Optimal? | Starvation? | Best For |
+|-----------|-------------|----------|-------------|----------|
+| FCFS | ❌ | ❌ | ❌ | Simple batch |
+| SJF | ❌ | ✅ (Avg WT) | ✅ | Known burst times |
+| Round Robin | ✅ | ❌ | ❌ | Time-sharing |
+| Priority (NP) | ❌ | ❌ | ✅ | Batch with priorities |
+| Priority (P) | ✅ | ❌ | ✅ | Real-time systems |
+
+### **PAGE REPLACEMENT:**
+
+| Algorithm | Faults (Example) | Practical? | Anomaly? |
+|-----------|------------------|------------|----------|
+| FIFO | 10 | ✅ Simple | ✅ Yes |
+| LRU | 9 | ✅ Yes | ❌ No |
+| Optimal | 6 (best) | ❌ Impossible | ❌ No |
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **IMPORTANT VIVA QUESTIONS**
+## **═══════════════════════════════════════════════════**
+
+**1. What is context switch?**
+*Saving current process state and loading next process state. Overhead increases with preemptive scheduling.*
+
+**2. Difference between process and thread?**
+*Process = independent execution, separate memory. Thread = lightweight, shares process memory.*
+
+**3. What is race condition?**
+*Multiple processes access shared data concurrently, result depends on execution order. Solved by mutual exclusion.*
+
+**4. Semaphore vs Mutex?**
+*Semaphore = counting (0 to N), signaling between threads. Mutex = binary (0/1), ownership required.*
+
+**5. Internal vs External fragmentation?**
+*Internal = wasted space within partition. External = scattered free space between partitions.*
+
+**6. Thrashing in paging?**
+*Excessive page faults, more time swapping than executing. Solution: increase memory or decrease multiprogramming.*
+
+**7. Safe vs Unsafe state?**
+*Safe = guaranteed all processes finish. Unsafe = deadlock possible but not certain.*
+
+**8. Why SJF optimal?**
+*Mathematically proven: executing shorter jobs first minimizes average waiting time.*
+
+**9. Belady's Anomaly?**
+*In FIFO, increasing frames can increase page faults. Doesn't occur in LRU/Optimal.*
+
+**10. Why Optimal impossible?**
+*Requires future knowledge. OS can't predict future page references.*
+
+***
+
+## **═══════════════════════════════════════════════════**
+## **COMPILATION COMMANDS**
+## **═══════════════════════════════════════════════════**
+
+```bash
+# Process Management (with pthread)
+gcc fork.c -o fork
+gcc reader_writer.c -pthread -o rw
+gcc producer_consumer.c -pthread -o pc
+gcc dining_philosophers.c -pthread -o dp
+
+# CPU Scheduling
+gcc fcfs.c -o fcfs
+gcc sjf.c -o sjf
+gcc round_robin.c -o rr
+gcc priority_np.c -o pnp
+gcc priority_p.c -o pp
+
+# Page Replacement
+gcc fifo.c -o fifo
+gcc lru.c -o lru
+gcc optimal.c -o optimal
+
+# Banker's Algorithm
+gcc bankers.c -o bankers
+```
+
